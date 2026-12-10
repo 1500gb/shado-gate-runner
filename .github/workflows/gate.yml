@@ -1,0 +1,65 @@
+name: windows gate
+on:
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: 'gate name (gates/<name>.yml|.ps1 or .github/workflows/<name>.yml in the private build repo)'
+        required: true
+        default: 'win442'
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: private build and evidence store
+        uses: actions/checkout@v4
+        with:
+          repository: gate-build-runner/win277-pass
+          token: ${{ secrets.GATE_TOKEN }}
+          path: private
+      - name: run the gate
+        shell: pwsh
+        env:
+          GATE: ${{ inputs.gate }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'private'
+          $steps = Join-Path $env:RUNNER_TEMP 'steps'
+          New-Item -ItemType Directory -Force -Path $steps | Out-Null
+          python (Join-Path $env:GITHUB_WORKSPACE 'tools\gate_steps.py') $root $env:GATE $steps
+          if ($LASTEXITCODE -ne 0) { throw 'gate resolution failed' }
+          $env:GITHUB_WORKSPACE = $root
+          $manifest = Get-Content (Join-Path $steps 'manifest.json') -Raw | ConvertFrom-Json
+          $failed = $false
+          foreach ($s in $manifest) {
+            if ($failed -and -not $s.always) { Write-Host ('SKIP step ' + $s.index + ' ' + $s.name); continue }
+            Write-Host ('==== step ' + $s.index + ': ' + $s.name)
+            & pwsh -NoProfile -ExecutionPolicy Bypass -File $s.file
+            $code = $LASTEXITCODE
+            Write-Host ('==== step ' + $s.index + ' exit ' + $code)
+            if ($code -ne 0) { $failed = $true }
+          }
+          if ($failed) { Write-Host 'GATE FAILED'; exit 1 }
+          Write-Host 'GATE PASSED'
+      - name: publish evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'win278'
+          $sub = 'shots/pub' + $env:GITHUB_RUN_NUMBER
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE 'private')
+          git config user.email ci@local
+          git config user.name 'gate runner'
+          git fetch origin shots-pub 2>$null
+          if ($LASTEXITCODE -eq 0) { git checkout -B shots-pub FETCH_HEAD } else { git checkout -B shots-pub }
+          New-Item -ItemType Directory -Force -Path "./$sub" | Out-Null
+          if (Test-Path (Join-Path $out 'pass.log')) { Copy-Item (Join-Path $out 'pass.log') "./$sub/pass.log" -Force }
+          if (Test-Path (Join-Path $out 'shots')) {
+            Copy-Item (Join-Path $out 'shots\*.png') "./$sub/" -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $out 'shots\*.pdf') "./$sub/" -Force -ErrorAction SilentlyContinue
+          }
+          git add -f $sub
+          if (git status --porcelain) { git commit -m ('evidence pub run ' + $env:GITHUB_RUN_NUMBER); git push -f origin shots-pub } else { Write-Host 'nothing to publish' }
