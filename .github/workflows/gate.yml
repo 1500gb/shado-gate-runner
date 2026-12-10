@@ -17,7 +17,7 @@ jobs:
       - name: private build and evidence store
         uses: actions/checkout@v4
         with:
-          repository: gate-build-runner/win277-pass
+          repository: 1500gb/shado-gate-build
           token: ${{ secrets.GATE_TOKEN }}
           path: private
       - name: run the gate
